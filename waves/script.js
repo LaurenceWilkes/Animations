@@ -102,10 +102,6 @@ const computeBindGroupLayout = device.createBindGroupLayout({
   }, {
     binding: 4,
     visibility: GPUShaderStage.COMPUTE,
-    buffer: { type: "storage" }, // h new
-  }, {
-    binding: 5,
-    visibility: GPUShaderStage.COMPUTE,
     buffer: { type: "uniform" }, // impulse
   }],
 });
@@ -134,10 +130,6 @@ const bindGroupLayout = device.createBindGroupLayout({
     buffer: { type: "storage"} // h old
   }, {
     binding: 5,
-    visibility: GPUShaderStage.COMPUTE,
-    buffer: { type: "storage"} // h new
-  }, {
-    binding: 6,
     visibility: GPUShaderStage.COMPUTE,
     buffer: { type: "uniform" } // impulse uniform buffer
   }]
@@ -276,9 +268,8 @@ const simulationShaderModule = device.createShaderModule({
 
     @group(0) @binding(2) var<storage, read_write> hCur: array<f32>;
     @group(0) @binding(3) var<storage, read_write> hOld: array<f32>;
-    @group(0) @binding(4) var<storage, read_write> hNew: array<f32>;
 
-    @group(0) @binding(5) var<uniform> impulse: vec2f;
+    @group(0) @binding(4) var<uniform> impulse: vec2f;
 
     fn id(i: u32, j: u32) -> u32 {
       return i + j * grid.x;
@@ -308,22 +299,22 @@ const simulationShaderModule = device.createShaderModule({
       let idc = id(i, j);
 
       if (i == 0u || j == 0u || i == grid.x - 1u || j == grid.y - 1u) {
-        hNew[idc] = 0.0;
+        hCur[idc] = 0.0;
         return;
       }
 
-      let uC = hCur[idc];
-      let uL = hCur[id(i - 1u, j)];
-      let uR = hCur[id(i + 1u, j)];
-      let uD = hCur[id(i, j - 1u)];
-      let uU = hCur[id(i, j + 1u)];
+      let uC = hOld[idc];
+      let uL = hOld[id(i - 1u, j)];
+      let uR = hOld[id(i + 1u, j)];
+      let uD = hOld[id(i, j - 1u)];
+      let uU = hOld[id(i, j + 1u)];
 
       let lap = (uR - 2.0 * uC + uL) / (p.dx * p.dx) +
                 (uU - 2.0 * uC + uD) / (p.dy * p.dy);
 
       let c2dt2 = p.C * p.C * p.dt * p.dt;
 
-      hNew[idc] = 2.0 * uC - hOld[idc] + c2dt2 * lap;
+      hCur[idc] = 2.0 * uC - hCur[idc] + c2dt2 * lap;
     }
 
   `
@@ -365,50 +356,61 @@ const impulseBuffer = device.createBuffer({
 });
 device.queue.writeBuffer(impulseBuffer, 0, impulseArray);
 
-const hCurArray = new Float32Array(NW * NH);
-const hOldArray = new Float32Array(NW * NH);
-const hNewArray = new Float32Array(NW * NH);
+const hAArray = new Float32Array(NW * NH);
+const hBArray = new Float32Array(NW * NH);
 
-const arrBuffers = {
-  hCur: device.createBuffer({
-    label: "Cell data hCur",
-    size: hCurArray.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+const hABuffer = device.createBuffer({
+  label: "Cell data hA",
+  size: hAArray.byteLength,
+  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+});
+const hBBuffer = device.createBuffer({
+  label: "Cell data hB",
+  size: hBArray.byteLength,
+  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+});
+device.queue.writeBuffer(hABuffer, 0, hAArray);
+device.queue.writeBuffer(hBBuffer, 0, hBArray);
+
+const renderBindGroups = [ // needs changing
+  device.createBindGroup({
+    layout: renderBindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridBuffer } },
+      { binding: 1, resource: { buffer: hABuffer } },
+    ],
   }),
-  hOld: device.createBuffer({
-    label: "Cell data hOld",
-    size: hOldArray.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-  }),
-  hNew: device.createBuffer({
-    label: "Cell data hNew",
-    size: hNewArray.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  device.createBindGroup({
+    layout: renderBindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridBuffer } },
+      { binding: 1, resource: { buffer: hBBuffer } },
+    ],
   })
-};
-device.queue.writeBuffer(arrBuffers.hCur, 0, hCurArray);
-device.queue.writeBuffer(arrBuffers.hOld, 0, hOldArray);
-device.queue.writeBuffer(arrBuffers.hNew, 0, hNewArray);
+];
 
-const renderBindGroup = device.createBindGroup({
-  layout: renderBindGroupLayout,
-  entries: [
-    { binding: 0, resource: { buffer: gridBuffer } },
-    { binding: 1, resource: { buffer: arrBuffers.hCur } },
-  ],
-});
-
-const computeBindGroup = device.createBindGroup({
-  layout: computeBindGroupLayout,
-  entries: [
-    { binding: 0, resource: { buffer: gridBuffer } },
-    { binding: 1, resource: { buffer: paramBuffer } },
-    { binding: 2, resource: { buffer: arrBuffers.hCur } },
-    { binding: 3, resource: { buffer: arrBuffers.hOld } },
-    { binding: 4, resource: { buffer: arrBuffers.hNew } },
-    { binding: 5, resource: { buffer: impulseBuffer } },
-  ],
-});
+const computeBindGroups = [
+  device.createBindGroup({
+    layout: computeBindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridBuffer } },
+      { binding: 1, resource: { buffer: paramBuffer } },
+      { binding: 2, resource: { buffer: hABuffer } },
+      { binding: 3, resource: { buffer: hBBuffer } },
+      { binding: 4, resource: { buffer: impulseBuffer } },
+    ],
+  }),
+  device.createBindGroup({
+    layout: computeBindGroupLayout,
+    entries: [
+      { binding: 0, resource: { buffer: gridBuffer } },
+      { binding: 1, resource: { buffer: paramBuffer } },
+      { binding: 2, resource: { buffer: hBBuffer } },
+      { binding: 3, resource: { buffer: hABuffer } },
+      { binding: 4, resource: { buffer: impulseBuffer } },
+    ],
+  })
+];
 
 const horWG  = Math.ceil(NW / WORKGROUP_SIZE);
 const verWG  = Math.ceil(NH / WORKGROUP_SIZE);
@@ -429,7 +431,7 @@ function impulseAt(pointerPos) {
   const encoder = device.createCommandEncoder();
   const impulsePass = encoder.beginComputePass();
 
-  impulsePass.setBindGroup(0, computeBindGroup);
+  impulsePass.setBindGroup(0, computeBindGroups[parity]); // currently, bind group doesn't matter as impulse is the same for both.
   impulsePass.setPipeline(applyImpulsePipeline);
   impulsePass.dispatchWorkgroups(horWG, verWG);
 
@@ -456,21 +458,20 @@ canvas.addEventListener("pointerup", (e) => {
   POINTER_DOWN = false;
 });
 
+let parity = 0;
+
 function updateGrid() {
   if (POINTER_DOWN) impulseAt(pointerPos);
   const encoder = device.createCommandEncoder();
 
   const computePass = encoder.beginComputePass();
-  computePass.setBindGroup(0, computeBindGroup);
+  computePass.setBindGroup(0, computeBindGroups[parity]);
 
   // Two passes of the algorithm per frame
   computePass.setPipeline(stepWavePipeline);
   computePass.dispatchWorkgroups(horWG, verWG);
 
   computePass.end();
-
-  encoder.copyBufferToBuffer(arrBuffers.hCur, 0, arrBuffers.hOld, 0, hCurArray.byteLength);
-  encoder.copyBufferToBuffer(arrBuffers.hNew, 0, arrBuffers.hCur, 0, hNewArray.byteLength);
 
   const renderPass = encoder.beginRenderPass({
     colorAttachments: [{
@@ -481,12 +482,14 @@ function updateGrid() {
     }]
   });
   renderPass.setPipeline(cellPipeline);
-  renderPass.setBindGroup(0, renderBindGroup);
+  renderPass.setBindGroup(0, renderBindGroups[parity]);
   renderPass.setVertexBuffer(0, vertexBuffer);
   renderPass.draw(vertices.length / 2, NW * NH); // 6 vertices
   renderPass.end();
 
   device.queue.submit([encoder.finish()]);
+
+  parity = 1 - parity;
 }
 
 function step() {
