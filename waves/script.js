@@ -9,13 +9,13 @@ canvas.width = Math.floor(canvas.clientWidth * DPR);
 canvas.height = Math.floor(canvas.clientHeight * DPR);
 
 // Parameters
-const blocks = 360000; // has to have lots of factors
+const blockCount = 360000; // has to have lots of factors
 const C = 250.0;       // wave speed
 
 // Determine vertical and horizontal blocks
 // Should be roughly square on any aspect ratio
-let NW = Math.floor(Math.sqrt(blocks * canvas.width / canvas.height)); // Number of horizontal blocks
-let NH = Math.floor(NW * canvas.height / canvas.width);                // Number of vertical blocks
+let NW = Math.floor(Math.sqrt(blockCount * canvas.width / canvas.height)); // Number of horizontal blocks
+let NH = Math.floor(NW * canvas.height / canvas.width);                    // Number of vertical blocks
 let dx = canvas.width / NW;
 let dy = canvas.height / NH;
 
@@ -78,6 +78,10 @@ const renderBindGroupLayout = device.createBindGroupLayout({
     binding: 1,
     visibility: GPUShaderStage.VERTEX,
     buffer: { type: "read-only-storage" }, // h for rendering
+  }, {
+    binding: 2,
+    visibility: GPUShaderStage.VERTEX,
+    buffer: { type: "uniform" }, // params
   }],
 });
 
@@ -172,6 +176,13 @@ const cellShaderModule = device.createShaderModule({
 
     @group(0) @binding(0) var<uniform> grid: vec2u;
     @group(0) @binding(1) var<storage, read> h: array<f32>;
+    struct Params {
+      dt: f32,
+      dx: f32,
+      dy: f32,
+      C: f32,
+    };
+    @group(0) @binding(2) var<uniform> p: Params;
 
     fn getCol(i: u32) -> vec3f {
       let x = i % grid.x;
@@ -182,10 +193,10 @@ const cellShaderModule = device.createShaderModule({
       let hU = select(hval, h[i - grid.x], y > 0);
       let hD = select(hval, h[i + grid.x], y < grid.y - 1u);
 
-      let scaleDiff = 8.0;
+      let scaleDiff = 18.0;
       let normDir = normalize(vec3f(
-        -scaleDiff * (hR - hL) / 2.0,
-        -scaleDiff * (hD - hU) / 2.0,
+        -scaleDiff * (hR - hL) / (2.0 * p.dx),
+        -scaleDiff * (hD - hU) / (2.0 * p.dy),
         1.0
       ));
 
@@ -372,12 +383,13 @@ const hBBuffer = device.createBuffer({
 device.queue.writeBuffer(hABuffer, 0, hAArray);
 device.queue.writeBuffer(hBBuffer, 0, hBArray);
 
-const renderBindGroups = [ // needs changing
+const renderBindGroups = [
   device.createBindGroup({
     layout: renderBindGroupLayout,
     entries: [
       { binding: 0, resource: { buffer: gridBuffer } },
       { binding: 1, resource: { buffer: hABuffer } },
+      { binding: 2, resource: { buffer: paramBuffer } },
     ],
   }),
   device.createBindGroup({
@@ -385,6 +397,7 @@ const renderBindGroups = [ // needs changing
     entries: [
       { binding: 0, resource: { buffer: gridBuffer } },
       { binding: 1, resource: { buffer: hBBuffer } },
+      { binding: 2, resource: { buffer: paramBuffer } },
     ],
   })
 ];
